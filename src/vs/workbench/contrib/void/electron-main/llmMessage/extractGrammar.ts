@@ -27,12 +27,15 @@ export const extractReasoningWrapper = (
 
 	if (!thinkTags[0] || !thinkTags[1]) throw new Error(`thinkTags must not be empty if provided. Got ${JSON.stringify(thinkTags)}.`)
 
+	// keep reasoning that arrived in a separate field (e.g. reasoning_content) alongside reasoning parsed from inline tags (#431)
 	let onText_ = onText
-	onText = (params) => {
-		onText_(params)
+	onText = ({ fullReasoning: parsedReasoning, ...params }) => {
+		onText_({ ...params, fullReasoning: (latestFieldReasoning ?? '') + (parsedReasoning ?? '') })
 	}
+	let latestFieldReasoning: string | undefined = undefined
 
-	const newOnText: OnText = ({ fullText: fullText_, ...p }) => {
+	const newOnText: OnText = ({ fullText: fullText_, fullReasoning: fieldReasoning, ...p }) => {
+		latestFieldReasoning = fieldReasoning
 
 		// until found the first think tag, keep adding to fullText
 		if (!foundTag1) {
@@ -47,8 +50,8 @@ export const extractReasoningWrapper = (
 			if (tag1Index !== -1) {
 				// console.log('tag1Index !==1', { tag1Index, fullTextSoFar, fullReasoningSoFar, thinkTags, fullText_ })
 				foundTag1 = true
-				// Add text before the tag to fullTextSoFar
-				fullTextSoFar += fullText_.substring(0, tag1Index)
+				// text before the tag (fullTextSoFar already mirrors the whole stream up to here, so set rather than append)
+				fullTextSoFar = fullText_.substring(0, tag1Index)
 				// Update latestAddIdx to after the first tag
 				latestAddIdx = tag1Index + thinkTags[0].length
 				onText({ ...p, fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar })
@@ -113,26 +116,15 @@ export const extractReasoningWrapper = (
 	}
 
 
-	const getOnFinalMessageParams = () => {
-		const fullText_ = fullTextSoFar
-		const tag1Idx = fullText_.indexOf(thinkTags[0])
-		const tag2Idx = fullText_.indexOf(thinkTags[1])
-		if (tag1Idx === -1) return { fullText: fullText_, fullReasoning: '' } // never started reasoning
-		if (tag2Idx === -1) return { fullText: '', fullReasoning: fullText_ } // never stopped reasoning
+	const newOnFinalMessage: OnFinalMessage = ({ fullReasoning: fieldReasoning, ...params }) => {
 
-		const fullReasoning = fullText_.substring(tag1Idx + thinkTags[0].length, tag2Idx)
-		const fullText = fullText_.substring(0, tag1Idx) + fullText_.substring(tag2Idx + thinkTags[1].length, Infinity)
+		// treat like just got text before calling onFinalMessage (or else we sometimes miss the final chunk that's new to finalMessage).
+		// Each call advances at most one state (before <think> / inside / after </think>), so repeat for a final chunk holding several
+		for (let i = 0; i < 3; i += 1) newOnText({ ...params, fullReasoning: fieldReasoning })
 
-		return { fullText, fullReasoning }
-	}
-
-	const newOnFinalMessage: OnFinalMessage = (params) => {
-
-		// treat like just got text before calling onFinalMessage (or else we sometimes miss the final chunk that's new to finalMessage)
-		newOnText({ ...params })
-
-		const { fullText, fullReasoning } = getOnFinalMessageParams()
-		onFinalMessage({ ...params, fullText, fullReasoning })
+		// use what was accumulated while streaming: fullTextSoFar has already had the tags removed, so searching it for
+		// them again (as before) always found nothing and threw the reasoning away when the message finished (#438)
+		onFinalMessage({ ...params, fullText: fullTextSoFar, fullReasoning: (fieldReasoning ?? '') + fullReasoningSoFar })
 	}
 
 	return { newOnText, newOnFinalMessage }

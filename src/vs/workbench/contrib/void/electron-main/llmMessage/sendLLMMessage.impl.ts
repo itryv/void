@@ -18,7 +18,7 @@ import { net } from 'electron'
 
 import { AnthropicLLMChatMessage, GeminiLLMChatMessage, LLMChatMessage, LLMFIMMessage, ModelListParams, OllamaModelResponse, OnError, OnFinalMessage, OnText, RawToolCallObj, RawToolParamsObj } from '../../common/sendLLMMessageTypes.js';
 import { ChatMode, displayInfoOfProviderName, ModelSelectionOptions, OverridesOfModel, ProviderName, SettingsOfProvider } from '../../common/voidSettingsTypes.js';
-import { getSendableReasoningInfo, getModelCapabilities, getProviderCapabilities, defaultProviderSettings, getReservedOutputTokenSpace } from '../../common/modelCapabilities.js';
+import { getSendableReasoningInfo, getIsReasoningEnabledState, getModelCapabilities, getProviderCapabilities, defaultProviderSettings, getReservedOutputTokenSpace } from '../../common/modelCapabilities.js';
 import { extractReasoningWrapper, extractXMLToolsWrapper } from './extractGrammar.js';
 import { availableTools, InternalToolInfo } from '../../common/prompt/prompts.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -101,6 +101,20 @@ const electronFetch = async (input: string | URL | Request, init: RequestInit & 
 	}
 }
 
+// "http://localhost:11434/" + "/v1" gave "//v1", which Ollama answers with 405 (#676)
+const withoutTrailingSlash = (endpoint: string) => endpoint.replace(/\/+$/, '')
+
+// appends Qwen3's "/no_think" soft switch to the latest user turn (works through any OpenAI-compatible server)
+const withNoThinkSwitch = (messages: LLMChatMessage[]): LLMChatMessage[] => {
+	const idx = messages.map(m => m.role).lastIndexOf('user')
+	if (idx === -1) return messages
+	const m = messages[idx] as { role: 'user', content: unknown }
+	const content = typeof m.content === 'string' ? `${m.content}\n\n/no_think`
+		: Array.isArray(m.content) ? [...m.content, { type: 'text', text: '/no_think' }]
+			: m.content
+	return messages.map((x, i) => i === idx ? { ...x, content } as LLMChatMessage : x)
+}
+
 const newOpenAICompatibleSDK = async ({ settingsOfProvider, providerName, includeInPayload }: { settingsOfProvider: SettingsOfProvider, providerName: ProviderName, includeInPayload?: { [s: string]: any } }) => {
 	const commonPayloadOpts: ClientOptions = {
 		dangerouslyAllowBrowser: true,
@@ -113,19 +127,19 @@ const newOpenAICompatibleSDK = async ({ settingsOfProvider, providerName, includ
 	}
 	else if (providerName === 'ollama') {
 		const thisConfig = settingsOfProvider[providerName]
-		return new OpenAI({ baseURL: `${thisConfig.endpoint}/v1`, apiKey: 'noop', ...commonPayloadOpts })
+		return new OpenAI({ baseURL: `${withoutTrailingSlash(thisConfig.endpoint)}/v1`, apiKey: 'noop', ...commonPayloadOpts })
 	}
 	else if (providerName === 'vLLM') {
 		const thisConfig = settingsOfProvider[providerName]
-		return new OpenAI({ baseURL: `${thisConfig.endpoint}/v1`, apiKey: 'noop', ...commonPayloadOpts })
+		return new OpenAI({ baseURL: `${withoutTrailingSlash(thisConfig.endpoint)}/v1`, apiKey: 'noop', ...commonPayloadOpts })
 	}
 	else if (providerName === 'liteLLM') {
 		const thisConfig = settingsOfProvider[providerName]
-		return new OpenAI({ baseURL: `${thisConfig.endpoint}/v1`, apiKey: 'noop', ...commonPayloadOpts })
+		return new OpenAI({ baseURL: `${withoutTrailingSlash(thisConfig.endpoint)}/v1`, apiKey: 'noop', ...commonPayloadOpts })
 	}
 	else if (providerName === 'lmStudio') {
 		const thisConfig = settingsOfProvider[providerName]
-		return new OpenAI({ baseURL: `${thisConfig.endpoint}/v1`, apiKey: 'noop', ...commonPayloadOpts })
+		return new OpenAI({ baseURL: `${withoutTrailingSlash(thisConfig.endpoint)}/v1`, apiKey: 'noop', ...commonPayloadOpts })
 	}
 	else if (providerName === 'openRouter') {
 		const thisConfig = settingsOfProvider[providerName]
@@ -255,7 +269,7 @@ const toOpenAICompatibleTool = (toolInfo: InternalToolInfo) => {
 			description: description,
 			parameters: {
 				type: 'object',
-				properties: params,
+				properties: paramsWithType, // JSON Schema needs a type per property; strict servers (vLLM, llama.cpp grammars) reject untyped ones
 				// required: Object.keys(params), // in strict mode, all params are required and additionalProperties is false
 				// additionalProperties: false,
 			},
@@ -306,6 +320,7 @@ const rawToolCallObjOfAnthropicParams = (toolBlock: Anthropic.Messages.ToolUseBl
 const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onError, settingsOfProvider, modelSelectionOptions, modelName: modelName_, _setAborter, providerName, chatMode, separateSystemMessage, overridesOfModel, mcpTools }: SendChatParams_Internal) => {
 	const {
 		modelName,
+		recognizedModelName,
 		specialToolFormat,
 		reasoningCapabilities,
 		additionalOpenAIPayload,
@@ -314,11 +329,19 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 	const { providerReasoningIOSettings } = getProviderCapabilities(providerName)
 
 	// reasoning
-	const { canIOReasoning, openSourceThinkTags } = reasoningCapabilities || {}
+	const { canIOReasoning, openSourceThinkTags, canTurnOffReasoning } = reasoningCapabilities || {}
 	const reasoningInfo = getSendableReasoningInfo('Chat', providerName, modelName_, modelSelectionOptions, overridesOfModel) // user's modelName_ here
+
+	// turning reasoning off used to send exactly the same request as leaving it on (#834). Qwen3's chat template honours a
+	// "/no_think" switch in the user turn on every server (Ollama, LM Studio, vLLM, ...); vLLM also takes enable_thinking
+	const turnOffQwen3Thinking = recognizedModelName === 'qwen3' && canTurnOffReasoning && !getIsReasoningEnabledState('Chat', providerName, modelName_, modelSelectionOptions, overridesOfModel)
+	if (turnOffQwen3Thinking) {
+		messages = withNoThinkSwitch(messages as LLMChatMessage[])
+	}
 
 	const includeInPayload = {
 		...providerReasoningIOSettings?.input?.includeInPayload?.(reasoningInfo),
+		...(turnOffQwen3Thinking && providerName === 'vLLM' ? { chat_template_kwargs: { enable_thinking: false } } : {}),
 		...additionalOpenAIPayload
 	}
 
@@ -345,16 +368,20 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 
 	// open source models - manually parse think tokens
 	const { needsManualParse: needsManualReasoningParse, nameOfFieldInDelta: nameOfReasoningFieldInDelta } = providerReasoningIOSettings?.output ?? {}
-	const manuallyParseReasoning = needsManualReasoningParse && canIOReasoning && openSourceThinkTags
-	if (manuallyParseReasoning) {
-		const { newOnText, newOnFinalMessage } = extractReasoningWrapper(onText, onFinalMessage, openSourceThinkTags)
+	// providers that return reasoning in a field (vLLM, OpenAI-Compatible, ...) still get inline <think> tags from many
+	// servers and models, which used to show up as plain text (#431): parse them too when the model is known to use them
+	const manuallyParseReasoning = openSourceThinkTags && (needsManualReasoningParse ? canIOReasoning : !!nameOfReasoningFieldInDelta)
+
+	// manually parse out tool results if XML. Wrapped first so it runs *after* the reasoning parser: the tool parser must
+	// only see the answer, not the thinking, or a tool tag mentioned while thinking fires and the rest is lost (#484)
+	if (!specialToolFormat) {
+		const { newOnText, newOnFinalMessage } = extractXMLToolsWrapper(onText, onFinalMessage, chatMode, mcpTools)
 		onText = newOnText
 		onFinalMessage = newOnFinalMessage
 	}
 
-	// manually parse out tool results if XML
-	if (!specialToolFormat) {
-		const { newOnText, newOnFinalMessage } = extractXMLToolsWrapper(onText, onFinalMessage, chatMode, mcpTools)
+	if (manuallyParseReasoning) {
+		const { newOnText, newOnFinalMessage } = extractReasoningWrapper(onText, onFinalMessage, openSourceThinkTags)
 		onText = newOnText
 		onFinalMessage = newOnFinalMessage
 	}
