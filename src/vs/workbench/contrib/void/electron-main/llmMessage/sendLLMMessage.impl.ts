@@ -10,6 +10,7 @@ import { Ollama } from 'ollama';
 import OpenAI, { ClientOptions, AzureOpenAI } from 'openai';
 import { MistralCore } from '@mistralai/mistralai/core.js';
 import { fimComplete } from '@mistralai/mistralai/funcs/fimComplete.js';
+import { HTTPClient as MistralHTTPClient } from '@mistralai/mistralai/lib/http.js';
 import { Tool as GeminiTool, FunctionDeclaration, GoogleGenAI, ThinkingConfig, Schema, Type } from '@google/genai';
 import { GoogleAuth } from 'google-auth-library'
 import { net } from 'electron'
@@ -73,15 +74,29 @@ const parseHeadersJSON = (s: string | undefined): Record<string, string | null |
 // Send provider requests through Electron's network stack (Chromium) instead of Node's fetch. Chromium verifies
 // certificates against the OS trust store and uses the system proxy settings, so this works behind corporate networks
 // that re-sign HTTPS with their own root CA (#563: UNABLE_TO_GET_ISSUER_CERT_LOCALLY) and behind system proxies.
-const electronFetch = async (url: string | URL | Request, init: RequestInit & { agent?: unknown } = {}): Promise<Response> => {
-	const headers = new Headers(init.headers)
+const electronFetch = async (input: string | URL | Request, init: RequestInit & { agent?: unknown } = {}): Promise<Response> => {
+	// some SDKs (Mistral) pass a whole Request: unpack it so its method, headers and body survive the overrides below
+	let url: string
+	let reqInit: RequestInit
+	if (input instanceof Request) {
+		const headers = new Headers(input.headers)
+		new Headers(init.headers).forEach((v, k) => headers.set(k, v))
+		const body = init.body ?? (input.body ? await input.arrayBuffer() : undefined)
+		url = input.url
+		reqInit = { method: input.method, signal: input.signal, ...init, headers, body }
+	}
+	else {
+		url = String(input)
+		reqInit = init
+	}
+	const headers = new Headers(reqInit.headers)
 	headers.delete('content-length') // Chromium computes this itself and rejects it from callers (net::ERR_INVALID_ARGUMENT)
-	const { agent: _agent, ...rest } = init
+	const { agent: _agent, ...rest } = reqInit as RequestInit & { agent?: unknown }
 	try {
-		return await net.fetch(url instanceof Request ? url : String(url), { ...rest, headers })
+		return await net.fetch(url, { ...rest, headers })
 	} catch (e) {
 		// a request Chromium refuses to send at all: fall back to Node's fetch rather than failing the request
-		if (String(e).includes('ERR_INVALID_ARGUMENT')) return fetch(url, init as RequestInit)
+		if (String(e).includes('ERR_INVALID_ARGUMENT')) return fetch(url, { ...rest, headers })
 		throw e
 	}
 }
@@ -499,7 +514,8 @@ const sendAnthropicChat = async ({ messages, providerName, onText, onFinalMessag
 	// instance
 	const anthropic = new Anthropic({
 		apiKey: thisConfig.apiKey,
-		dangerouslyAllowBrowser: true
+		dangerouslyAllowBrowser: true,
+		fetch: electronFetch as unknown as NonNullable<ConstructorParameters<typeof Anthropic>[0]>['fetch'],
 	});
 
 	const stream = anthropic.messages.stream({
@@ -610,7 +626,7 @@ const sendMistralFIM = ({ messages, onFinalMessage, onError, settingsOfProvider,
 		return
 	}
 
-	const mistral = new MistralCore({ apiKey: settingsOfProvider.mistral.apiKey })
+	const mistral = new MistralCore({ apiKey: settingsOfProvider.mistral.apiKey, httpClient: new MistralHTTPClient({ fetcher: electronFetch }) })
 	fimComplete(mistral,
 		{
 			model: modelName,
@@ -778,6 +794,11 @@ const sendGeminiChat = async ({
 
 	// instance
 	const genAI = new GoogleGenAI({ apiKey: thisConfig.apiKey });
+	// @google/genai has no fetch option and calls the global fetch from ApiClient.apiCall: route that one method through Electron (#563)
+	const geminiApiClient = (genAI as unknown as { apiClient?: { apiCall?: unknown } }).apiClient
+	if (geminiApiClient && typeof geminiApiClient.apiCall === 'function') {
+		geminiApiClient.apiCall = (url: string, requestInit: RequestInit) => electronFetch(url, requestInit).catch((e) => { throw new Error(`exception ${e} sending request`) })
+	}
 
 
 	// manually parse out tool results if XML
