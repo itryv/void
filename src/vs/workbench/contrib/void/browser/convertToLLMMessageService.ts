@@ -261,9 +261,12 @@ const prepareOpenAIOrAnthropicMessages = ({
 	reservedOutputTokenSpace: number | null | undefined,
 }): { messages: AnthropicOrOpenAILLMMessage[], separateSystemMessage: string | undefined } => {
 
-	reservedOutputTokenSpace = Math.max(
-		contextWindow * 1 / 2, // reserve at least 1/4 of the token window length
-		reservedOutputTokenSpace ?? 4_096 // defaults to 4096
+	// reserve room for the reply, but never more than half the window: with a 4k-context model (LM Studio's default, and
+	// every unrecognized model) the old max(contextWindow/2, 4096) reserved the whole window, which left a flat 5k chars for
+	// system prompt + history + file contents, so read_file results and the system prompt were cut to ~120 chars (#750)
+	reservedOutputTokenSpace = Math.min(
+		Math.max(contextWindow * 1 / 4, reservedOutputTokenSpace ?? 4_096),
+		contextWindow * 1 / 2,
 	)
 	let messages: (SimpleLLMMessage | { role: 'system', content: string })[] = deepClone(messages_)
 
@@ -303,6 +306,11 @@ const prepareOpenAIOrAnthropicMessages = ({
 
 		// any already modified message should not be trimmed again
 		if (alreadyTrimmedIdxes.has(idx)) {
+			multiplier = 0
+		}
+		// never cut the system prompt (tool definitions, rules) or the newest message (the user's request or the tool result
+		// the model is about to act on): a model that sees "read_file" output cut to 120 chars edits blindly (#750)
+		if (message.role === 'system' || idx === messages.length - 1) {
 			multiplier = 0
 		}
 		// 1st and last messages should be very low weight
@@ -347,7 +355,10 @@ const prepareOpenAIOrAnthropicMessages = ({
 		if (i > 100) break
 
 		const trimIdx = _findLargestByWeight(messages)
+		if (trimIdx === -1 || weight(messages[trimIdx], messages, trimIdx) <= 0) break // nothing left that may be trimmed
 		const m = messages[trimIdx]
+
+		if (m.content.length <= TRIM_TO_LEN) { alreadyTrimmedIdxes.add(trimIdx); continue } // already short: trimming would lengthen it
 
 		// if can finish here, do
 		const numCharsWillTrim = m.content.length - TRIM_TO_LEN

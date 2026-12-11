@@ -99,11 +99,11 @@ export const defaultModelsOfProvider = {
 		'grok-3-mini-fast'
 	],
 	gemini: [ // https://ai.google.dev/gemini-api/docs/models/gemini
-		'gemini-2.5-pro-exp-03-25',
-		'gemini-2.5-flash-preview-04-17',
+		'gemini-2.5-pro',
+		'gemini-2.5-flash',
+		'gemini-2.5-flash-lite',
 		'gemini-2.0-flash',
 		'gemini-2.0-flash-lite',
-		'gemini-2.5-pro-preview-05-06',
 	],
 	deepseek: [ // https://api-docs.deepseek.com/quick_start/pricing
 		'deepseek-chat',
@@ -414,7 +414,7 @@ const extensiveModelOptionsFallback: VoidStaticProviderInfo['modelOptionsFallbac
 		};
 	}
 
-	if (lower.includes('gemini') && (lower.includes('2.5') || lower.includes('2-5'))) return toFallback(geminiModelOptions, 'gemini-2.5-pro-exp-03-25')
+	if (lower.includes('gemini') && (lower.includes('2.5') || lower.includes('2-5'))) return toFallback(geminiModelOptions, lower.includes('flash') ? 'gemini-2.5-flash' : 'gemini-2.5-pro')
 
 	if (lower.includes('claude-3-5') || lower.includes('claude-3.5')) return toFallback(anthropicModelOptions, 'claude-3-5-sonnet-20241022')
 	if (lower.includes('claude')) return toFallback(anthropicModelOptions, 'claude-3-7-sonnet-20250219')
@@ -807,6 +807,54 @@ const xAISettings: VoidStaticProviderInfo = {
 // ---------------- GEMINI ----------------
 const geminiModelOptions = { // https://ai.google.dev/gemini-api/docs/pricing
 	// https://ai.google.dev/gemini-api/docs/thinking#set-budget
+	'gemini-2.5-pro': {
+		contextWindow: 1_048_576,
+		reservedOutputTokenSpace: 8_192,
+		cost: { input: 1.25, output: 10.00 },
+		downloadable: false,
+		supportsFIM: false,
+		supportsSystemMessage: 'separated',
+		specialToolFormat: 'gemini-style',
+		reasoningCapabilities: {
+			supportsReasoning: true,
+			canTurnOffReasoning: false, // 2.5 Pro always thinks
+			canIOReasoning: false,
+			reasoningSlider: { type: 'budget_slider', min: 1024, max: 8192, default: 1024 }, // max is really 32768
+			reasoningReservedOutputTokenSpace: 8192,
+		},
+	},
+	'gemini-2.5-flash': {
+		contextWindow: 1_048_576,
+		reservedOutputTokenSpace: 8_192,
+		cost: { input: 0.30, output: 2.50 },
+		downloadable: false,
+		supportsFIM: false,
+		supportsSystemMessage: 'separated',
+		specialToolFormat: 'gemini-style',
+		reasoningCapabilities: {
+			supportsReasoning: true,
+			canTurnOffReasoning: true,
+			canIOReasoning: false,
+			reasoningSlider: { type: 'budget_slider', min: 1024, max: 8192, default: 1024 }, // max is really 24576
+			reasoningReservedOutputTokenSpace: 8192,
+		},
+	},
+	'gemini-2.5-flash-lite': {
+		contextWindow: 1_048_576,
+		reservedOutputTokenSpace: 8_192,
+		cost: { input: 0.10, output: 0.40 },
+		downloadable: false,
+		supportsFIM: false,
+		supportsSystemMessage: 'separated',
+		specialToolFormat: 'gemini-style',
+		reasoningCapabilities: {
+			supportsReasoning: true,
+			canTurnOffReasoning: true,
+			canIOReasoning: false,
+			reasoningSlider: { type: 'budget_slider', min: 1024, max: 8192, default: 1024 }, // max is really 24576
+			reasoningReservedOutputTokenSpace: 8192,
+		},
+	},
 	'gemini-2.5-pro-preview-05-06': {
 		contextWindow: 1_048_576,
 		reservedOutputTokenSpace: 8_192,
@@ -919,7 +967,16 @@ const geminiModelOptions = { // https://ai.google.dev/gemini-api/docs/pricing
 
 const geminiSettings: VoidStaticProviderInfo = {
 	modelOptions: geminiModelOptions,
-	modelOptionsFallback: (modelName) => { return null },
+	// unlisted Gemini IDs (new previews, -latest aliases, dated versions) get the capabilities of their closest stable model
+	// instead of the generic 4k-context, no-tools defaults (#812)
+	modelOptionsFallback: (modelName) => {
+		const lower = modelName.toLowerCase()
+		const fallback = (recognizedModelName: keyof typeof geminiModelOptions) => ({ ...geminiModelOptions[recognizedModelName], modelName, recognizedModelName })
+		if (!lower.includes('gemini')) return null
+		if (lower.includes('flash-lite') || lower.includes('flash-8b')) return fallback(lower.includes('2.5') || lower.includes('2-5') ? 'gemini-2.5-flash-lite' : 'gemini-2.0-flash-lite')
+		if (lower.includes('flash')) return fallback(lower.includes('2.0') || lower.includes('1.5') ? 'gemini-2.0-flash' : 'gemini-2.5-flash')
+		return fallback('gemini-2.5-pro')
+	},
 }
 
 
@@ -927,14 +984,14 @@ const geminiSettings: VoidStaticProviderInfo = {
 // ---------------- DEEPSEEK API ----------------
 const deepseekModelOptions = {
 	'deepseek-chat': {
-		...openSourceModelOptions_assumingOAICompat.deepseekR1,
+		...openSourceModelOptions_assumingOAICompat.deepseekCoderV3, // deepseek-chat is DeepSeek-V3 (no reasoning)
 		contextWindow: 64_000, // https://api-docs.deepseek.com/quick_start/pricing
 		reservedOutputTokenSpace: 8_000, // 8_000,
 		cost: { cache_read: .07, input: .27, output: 1.10, },
 		downloadable: false,
 	},
 	'deepseek-reasoner': {
-		...openSourceModelOptions_assumingOAICompat.deepseekCoderV2,
+		...openSourceModelOptions_assumingOAICompat.deepseekR1, // deepseek-reasoner is DeepSeek-R1
 		contextWindow: 64_000,
 		reservedOutputTokenSpace: 8_000, // 8_000,
 		cost: { cache_read: .14, input: .55, output: 2.19, },
@@ -1225,7 +1282,7 @@ const vLLMSettings: VoidStaticProviderInfo = {
 }
 
 const lmStudioSettings: VoidStaticProviderInfo = {
-	modelOptionsFallback: (modelName) => extensiveModelOptionsFallback(modelName, { downloadable: { sizeGb: 'not-known' }, contextWindow: 4_096 }),
+	modelOptionsFallback: (modelName) => extensiveModelOptionsFallback(modelName, { downloadable: { sizeGb: 'not-known' }, contextWindow: 4_096 }), // LM Studio loads models with a 4k context unless the user raises it
 	modelOptions: {},
 	providerReasoningIOSettings: {
 		input: { includeInPayload: openAICompatIncludeInPayloadReasoning },
@@ -1500,13 +1557,19 @@ export const getModelCapabilities = (
 	for (const modelName_ in modelOptions) {
 		const lowercaseModelName_ = modelName_.toLowerCase()
 		if (lowercaseModelName === lowercaseModelName_) {
-			return { ...modelOptions[modelName], ...overrides, modelName, recognizedModelName: modelName, isUnrecognizedModel: false };
+			return { ...modelOptions[modelName_], ...overrides, modelName, recognizedModelName: modelName_, isUnrecognizedModel: false };
 		}
 	}
 
 	const result = modelOptionsFallback(modelName)
 	if (result) {
-		return { ...result, ...overrides, modelName: result.modelName, isUnrecognizedModel: false };
+		// e.g. "gemini-2.5-pro" or "claude-sonnet" served through Ollama/LiteLLM/vLLM/OpenAI-Compatible matches a Gemini or Anthropic
+		// model by name, but the request still goes through the OpenAI-compatible client, so only gemini/anthropic keep their own format (#565)
+		const nativeFormatOfProvider: Partial<Record<ProviderName, VoidStaticModelInfo['specialToolFormat']>> = { gemini: 'gemini-style', anthropic: 'anthropic-style' }
+		const specialToolFormat = (result.specialToolFormat === 'gemini-style' || result.specialToolFormat === 'anthropic-style') && nativeFormatOfProvider[providerName] !== result.specialToolFormat
+			? 'openai-style'
+			: result.specialToolFormat
+		return { ...result, specialToolFormat, ...overrides, modelName: result.modelName, isUnrecognizedModel: false };
 	}
 
 	return { modelName, ...defaultModelOptions, ...overrides, isUnrecognizedModel: true };
