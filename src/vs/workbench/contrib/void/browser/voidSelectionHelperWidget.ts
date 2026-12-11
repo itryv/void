@@ -230,6 +230,13 @@ export class SelectionHelperContribution extends Disposable implements IEditorCo
 		}
 
 
+		// the setting was only consulted for re-rendering: the container was shown either way, so after a restart the
+		// helper still appeared on selection with "Show suggestions on select" turned off (#668)
+		if (!this._voidSettingsService.state.globalSettings.showInlineSuggestions) {
+			this._hideHelper()
+			return
+		}
+
 		// Position the helper element at the end of the middle line but ensure it's visible
 		const xPosition = Math.max(Math.min(boxPos.left, maxLeftPx), minLeftPx);
 		const yPosition = boxPos.top;
@@ -242,13 +249,9 @@ export class SelectionHelperContribution extends Disposable implements IEditorCo
 		this._isVisible = true;
 
 		// rerender
-		const enabled = this._voidSettingsService.state.globalSettings.showInlineSuggestions
-			&& this._editor.hasTextFocus() // needed since VS Code counts unfocused selections as selections, which causes this to rerender when it shouldnt (bad ux)
-
-		if (enabled) {
+		if (this._editor.hasTextFocus()) { // needed since VS Code counts unfocused selections as selections, which causes this to rerender when it shouldnt (bad ux)
 			this._rerender({ rerenderKey: this._rerenderKey } satisfies VoidSelectionHelperProps)
 			this._rerenderKey = (this._rerenderKey + 1) % 2;
-			// this._reactComponentRerender();
 		}
 
 	}

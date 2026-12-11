@@ -10,6 +10,7 @@ import { IEncryptionService } from '../../../../platform/encryption/common/encry
 import { registerSingleton, InstantiationType } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IMetricsService } from './metricsService.js';
 import { defaultProviderSettings, getModelCapabilities, ModelOverrides } from './modelCapabilities.js';
 import { VOID_SETTINGS_STORAGE_KEY } from './storageKeys.js';
@@ -241,6 +242,7 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 		@IStorageService private readonly _storageService: IStorageService,
 		@IEncryptionService private readonly _encryptionService: IEncryptionService,
 		@IMetricsService private readonly _metricsService: IMetricsService,
+		@INotificationService private readonly _notificationService: INotificationService,
 		// could have used this, but it's clearer the way it is (+ slightly different eg StorageTarget.USER)
 		// @ISecretStorageService private readonly _secretStorageService: ISecretStorageService,
 	) {
@@ -363,9 +365,27 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 	}
 
 
+	private _didWarnEncryptionUnavailable = false
 	private async _storeState() {
 		const state = this.state
-		const encryptedState = await this._encryptionService.encrypt(JSON.stringify(state))
+		let encryptedState: string
+		try {
+			encryptedState = await this._encryptionService.encrypt(JSON.stringify(state))
+		} catch (e) {
+			// No OS keyring (common on Linux without gnome-keyring/kwallet): encrypt() throws. This used to propagate before
+			// _onDidChangeState fired, so the UI never saw the new API key or models and onboarding stayed stuck on
+			// "Please set up at least one Chat model" (#749). Keep the settings for this session (callers fire the change
+			// event after this returns) and tell the user once why they won't be saved, rather than writing keys in plain text
+			console.error('Void: could not encrypt settings, they will not be saved', e)
+			if (!this._didWarnEncryptionUnavailable) {
+				this._didWarnEncryptionUnavailable = true
+				this._notificationService.notify({
+					severity: Severity.Warning,
+					message: `Void can't save your settings (including API keys) because no OS keyring is available to encrypt them, so they will be lost when Void restarts. Install and unlock a keyring (e.g. gnome-keyring or KWallet), or start Void with --password-store="basic" to use weaker built-in encryption. (${e})`,
+				})
+			}
+			return
+		}
 		this._storageService.store(VOID_SETTINGS_STORAGE_KEY, encryptedState, StorageScope.APPLICATION, StorageTarget.USER);
 	}
 

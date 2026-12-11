@@ -32,6 +32,14 @@ function isValidUri(s: string): boolean {
 	return s.length > 5 && isAbsolute(s) && !s.includes('//') && !s.includes('/*') // common case that is a false positive is comments like //
 }
 
+// Models often put a workspace-relative path on a code block's first line ("src/app.ts"). Those used to be ignored, so
+// Apply silently targeted whatever editor was open, or failed with "wants to run on the current file" (#663).
+// Require a directory separator and an extension, and no spaces or code punctuation, so code like `foo.bar()` doesn't match
+const relativePathRegex = /^(?:\.\/)?(?:[\w.@~-]+[\/\\])+[\w.@-]+\.[A-Za-z0-9]+$/
+function isRelativeFilePath(s: string): boolean {
+	return !isAbsolute(s) && relativePathRegex.test(s) && !s.includes('//')
+}
+
 // renders contiguous string of latex eg $e^{i\pi}$
 const LatexRender = ({ latex }: { latex: string }) => {
 	return <span className="katex-error text-red-500">{latex}</span>
@@ -282,8 +290,11 @@ const RenderToken = ({ token, inPTag, codeURI, chatMessageLocation, tokenIdx, ..
 	}
 
 	if (t.type === 'code') {
-		const [firstLine, remainingContents] = separateOutFirstLine(t.text)
-		const firstLineIsURI = isValidUri(firstLine) && !codeURI
+		const [firstLine_, remainingContents] = separateOutFirstLine(t.text)
+		const firstLine = firstLine_.trim()
+		const workspaceFolder = accessor.get('IWorkspaceContextService').getWorkspace().folders[0]
+		const firstLineIsRelativePath = !codeURI && !!workspaceFolder && isRelativeFilePath(firstLine)
+		const firstLineIsURI = (isValidUri(firstLine) && !codeURI) || firstLineIsRelativePath
 		const contents = firstLineIsURI ? (remainingContents?.trimStart() || '') : t.text // exclude first-line URI from contents
 
 		if (!contents) return null
@@ -293,6 +304,9 @@ const RenderToken = ({ token, inPTag, codeURI, chatMessageLocation, tokenIdx, ..
 		let language: string
 		if (codeURI) {
 			uri = codeURI
+		}
+		else if (firstLineIsRelativePath) {
+			uri = URI.joinPath(workspaceFolder.uri, firstLine.replace(/^\.\//, '').replace(/\\/g, '/'))
 		}
 		else if (firstLineIsURI) { // get lang from the uri in the first line of the markdown
 			uri = URI.file(firstLine)
