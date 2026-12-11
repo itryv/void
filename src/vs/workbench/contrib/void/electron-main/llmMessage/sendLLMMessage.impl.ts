@@ -12,6 +12,7 @@ import { MistralCore } from '@mistralai/mistralai/core.js';
 import { fimComplete } from '@mistralai/mistralai/funcs/fimComplete.js';
 import { Tool as GeminiTool, FunctionDeclaration, GoogleGenAI, ThinkingConfig, Schema, Type } from '@google/genai';
 import { GoogleAuth } from 'google-auth-library'
+import { net } from 'electron'
 /* eslint-enable */
 
 import { AnthropicLLMChatMessage, GeminiLLMChatMessage, LLMChatMessage, LLMFIMMessage, ModelListParams, OllamaModelResponse, OnError, OnFinalMessage, OnText, RawToolCallObj, RawToolParamsObj } from '../../common/sendLLMMessageTypes.js';
@@ -69,9 +70,26 @@ const parseHeadersJSON = (s: string | undefined): Record<string, string | null |
 	}
 }
 
+// Send provider requests through Electron's network stack (Chromium) instead of Node's fetch. Chromium verifies
+// certificates against the OS trust store and uses the system proxy settings, so this works behind corporate networks
+// that re-sign HTTPS with their own root CA (#563: UNABLE_TO_GET_ISSUER_CERT_LOCALLY) and behind system proxies.
+const electronFetch = async (url: string | URL | Request, init: RequestInit & { agent?: unknown } = {}): Promise<Response> => {
+	const headers = new Headers(init.headers)
+	headers.delete('content-length') // Chromium computes this itself and rejects it from callers (net::ERR_INVALID_ARGUMENT)
+	const { agent: _agent, ...rest } = init
+	try {
+		return await net.fetch(url instanceof Request ? url : String(url), { ...rest, headers })
+	} catch (e) {
+		// a request Chromium refuses to send at all: fall back to Node's fetch rather than failing the request
+		if (String(e).includes('ERR_INVALID_ARGUMENT')) return fetch(url, init as RequestInit)
+		throw e
+	}
+}
+
 const newOpenAICompatibleSDK = async ({ settingsOfProvider, providerName, includeInPayload }: { settingsOfProvider: SettingsOfProvider, providerName: ProviderName, includeInPayload?: { [s: string]: any } }) => {
 	const commonPayloadOpts: ClientOptions = {
 		dangerouslyAllowBrowser: true,
+		fetch: electronFetch as unknown as ClientOptions['fetch'],
 		...includeInPayload,
 	}
 	if (providerName === 'openAI') {
@@ -621,7 +639,7 @@ const sendMistralFIM = ({ messages, onFinalMessage, onError, settingsOfProvider,
 const newOllamaSDK = ({ endpoint }: { endpoint: string }) => {
 	// if endpoint is empty, normally ollama will send to 11434, but we want it to fail - the user should type it in
 	if (!endpoint) throw new Error(`Ollama Endpoint was empty (please enter ${defaultProviderSettings.ollama.endpoint} in Void if you want the default url).`)
-	const ollama = new Ollama({ host: endpoint })
+	const ollama = new Ollama({ host: endpoint, fetch: electronFetch as typeof fetch })
 	return ollama
 }
 
