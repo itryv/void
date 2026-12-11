@@ -14,8 +14,12 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { ITerminalService, ITerminalInstance, ICreateTerminalOptions } from '../../../../workbench/contrib/terminal/browser/terminal.js';
 import { MAX_TERMINAL_BG_COMMAND_TIME, MAX_TERMINAL_CHARS } from '../common/prompt/prompts.js';
 import { IVoidSettingsService } from '../common/voidSettingsService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { TerminalResolveReason } from '../common/toolsServiceTypes.js';
 import { timeout } from '../../../../base/common/async.js';
+import { isWindows } from '../../../../base/common/platform.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { TerminalShellType } from '../../../../platform/terminal/common/terminal.js';
 
 
 
@@ -66,6 +70,37 @@ export const idOfPersistentTerminalName = (name: string) => {
 	return null
 }
 
+// Fallback used when the terminal has no shell integration (CommandDetection capability), e.g. a slow-starting shell,
+// an unsupported shell, or shell integration turned off. Without it Void could never tell a command had finished, so
+// every command ran until the inactivity timeout and was reported as killed. We append a marker that prints a unique id
+// and the exit code. The echoed command line contains the unexpanded variable (e.g. `$?`), so only the real output
+// matches `__VOID_DONE_<id>_<digits>__`.
+const doneMarkerRegex = (id: string) => new RegExp(`__VOID_DONE_${id}_(-?\\d+)__`)
+export const commandWithDoneMarker = (command: string, id: string, shellType: TerminalShellType | undefined) => {
+	const type: string = shellType ?? (isWindows ? 'pwsh' : 'sh')
+	switch (type) {
+		case 'pwsh': return `${command}; Write-Output "__VOID_DONE_${id}_$(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($?) { 0 } else { 1 })__"`
+		case 'cmd': return `${command} & echo __VOID_DONE_${id}_%errorlevel%__`
+		case 'fish': case 'csh': return `${command}; echo "__VOID_DONE_${id}_"$status"__"`
+		default: return `${command}; echo "__VOID_DONE_${id}_$?__"` // bash, zsh, sh, ksh, gitbash, wsl
+	}
+}
+export const parseDoneMarker = (output: string, id: string): { exitCode: number, outputBeforeMarker: string } | null => {
+	const clean = removeAnsiEscapeCodes(output)
+	const m = clean.match(doneMarkerRegex(id))
+	if (!m || m.index === undefined) return null
+	// Drop the shell's echo of what we typed. Line editors (e.g. zsh) may echo it more than once and redraw it with \r and
+	// \b, which can split the marker text, so match fragments of the marker rather than the whole thing.
+	const isEchoOfMarker = (line: string) => line.includes(id) || /VOID_D|_\$\?__|%errorlevel%__|"\$status"__|\$LASTEXITCODE/.test(line)
+	const outputBeforeMarker = clean.slice(0, m.index).split(/\r?\n/)
+		.map(line => line.replace(/[\r\b]/g, ''))
+		.filter(line => !isEchoOfMarker(line))
+		.join('\n')
+		.replace(/^\s*\n/, '')
+		.replace(/\s+$/, '')
+	return { exitCode: parseInt(m[1], 10), outputBeforeMarker }
+}
+
 export class TerminalToolService extends Disposable implements ITerminalToolService {
 	readonly _serviceBrand: undefined;
 
@@ -76,6 +111,7 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 		@ITerminalService private readonly terminalService: ITerminalService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
 		@IVoidSettingsService private readonly voidSettingsService: IVoidSettingsService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 
@@ -242,6 +278,8 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 	private async _waitForCommandDetectionCapability(terminal: ITerminalInstance) {
 		const cmdCap = terminal.capabilities.get(TerminalCapability.CommandDetection);
 		if (cmdCap) return cmdCap
+		// shell integration is turned off, so the capability will never appear: don't wait for it
+		if (this.configurationService.getValue('terminal.integrated.shellIntegration.enabled') === false) return undefined
 
 		const disposables: IDisposable[] = []
 
@@ -303,8 +341,27 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 
 			// Prefer the structured command-detection capability when available
 
+			// without shell integration, detect completion with an end marker instead (see commandWithDoneMarker)
+			const doneMarkerId = cmdCap ? null : generateUuid().replace(/-/g, '').slice(0, 12)
+			const commandToSend = doneMarkerId ? commandWithDoneMarker(command, doneMarkerId, terminal.shellType) : command
+
 			const waitUntilDone = new Promise<void>(resolve => {
-				if (!cmdCap) return
+				if (!cmdCap) {
+					if (!doneMarkerId) return
+					let output = ''
+					const d = terminal.onData(data => {
+						if (resolveReason) return
+						output += data
+						const parsed = parseDoneMarker(output, doneMarkerId)
+						if (!parsed) return
+						resolveReason = { type: 'done', exitCode: parsed.exitCode }
+						result = parsed.outputBeforeMarker
+						d.dispose()
+						resolve()
+					})
+					disposables.push(d)
+					return
+				}
 				const l = cmdCap.onCommandFinished(cmd => {
 					if (resolveReason) return // already resolved
 					resolveReason = { type: 'done', exitCode: cmd.exitCode ?? 0 };
@@ -317,7 +374,7 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 
 
 			// send the command now that listeners are attached
-			await terminal.sendText(command, true)
+			await terminal.sendText(commandToSend, true)
 
 			const waitUntilInterrupt = isPersistent ?
 				// timeout after X seconds
