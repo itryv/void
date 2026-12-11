@@ -466,13 +466,14 @@ export const ModelDump = ({ filteredProviders }: { filteredProviders?: ProviderN
 				`}
 			>
 				{/* left part is width:full */}
-				<div className={`flex flex-grow items-center gap-4`}>
-					<span className='w-full max-w-32'>{isNewProviderName ? providerTitle : ''}</span>
-					<span className='w-fit max-w-[400px] truncate'>{modelName}</span>
+				{/* min-w-0 lets very long model names truncate instead of pushing the toggle/delete buttons out of view (#603) */}
+				<div className={`flex flex-grow items-center gap-4 min-w-0`}>
+					<span className='w-full max-w-32 flex-shrink-0'>{isNewProviderName ? providerTitle : ''}</span>
+					<span className='min-w-0 max-w-[400px] truncate' title={modelName}>{modelName}</span>
 				</div>
 
 				{/* right part is anything that fits */}
-				<div className="flex items-center gap-2 w-fit">
+				<div className="flex items-center gap-2 w-fit flex-shrink-0">
 
 					{/* Advanced Settings button (gear). Hide entirely when provider/model disabled. */}
 					{disabled ? null : (
@@ -1029,6 +1030,35 @@ const MCPServersList = () => {
 	return <div className="my-2">{content}</div>
 };
 
+// how many seconds run_command may go without terminal output before Void kills it (#728)
+const TerminalTimeoutInput = () => {
+	const accessor = useAccessor()
+	const voidSettingsService = accessor.get('IVoidSettingsService')
+	const settingsState = useSettingsState()
+	const savedValue = settingsState.globalSettings.terminalInactivityTimeoutSeconds
+	const [text, setText] = useState(`${savedValue}`)
+	useEffect(() => { setText(`${savedValue}`) }, [savedValue])
+
+	const onChangeValue = useCallback((newText: string) => {
+		setText(newText)
+		const n = Number(newText)
+		if (Number.isFinite(n) && n >= 1) voidSettingsService.setGlobalSetting('terminalInactivityTimeoutSeconds', Math.round(n))
+	}, [voidSettingsService])
+
+	return <div className='flex items-center gap-x-2 my-2'>
+		<VoidSimpleInputBox
+			value={text}
+			onChangeValue={onChangeValue}
+			placeholder='30'
+			compact={true}
+			className='max-w-16'
+			inputMode='numeric'
+		/>
+		<span className='text-void-fg-3 text-xs pointer-events-none'>Seconds of terminal inactivity before a command is stopped</span>
+	</div>
+}
+
+
 export const Settings = () => {
 	const isDark = useIsDark()
 	// ─── sidebar nav ──────────────────────────
@@ -1335,6 +1365,11 @@ export const Settings = () => {
 														/>
 														<span className='text-void-fg-3 text-xs pointer-events-none'>Auto-accept LLM changes</span>
 													</div>
+												</ErrorBoundary>
+
+												{/* Terminal inactivity timeout (#728) */}
+												<ErrorBoundary>
+													<TerminalTimeoutInput />
 												</ErrorBoundary>
 											</div>
 										</div>

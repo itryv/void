@@ -27,7 +27,6 @@ export const MAX_CHILDREN_URIs_PAGE = 500
 
 // terminal tool info
 export const MAX_TERMINAL_CHARS = 100_000
-export const MAX_TERMINAL_INACTIVE_TIME = 8 // seconds
 export const MAX_TERMINAL_BG_COMMAND_TIME = 5
 
 
@@ -305,7 +304,7 @@ export const builtinTools: {
 	},
 	run_command: {
 		name: 'run_command',
-		description: `Runs a terminal command and waits for the result (times out after ${MAX_TERMINAL_INACTIVE_TIME}s of inactivity). ${terminalDescHelper}`,
+		description: `Runs a terminal command and waits for the result (times out after a period with no output; for long-running commands like builds or installs, prefer a persistent terminal). ${terminalDescHelper}`,
 		params: {
 			command: { description: 'The terminal command to run.' },
 			cwd: { description: cwdHelper },
@@ -576,11 +575,13 @@ export const messageOfSelection = async (
 	const lineNumAddition = (range: [number, number]) => ` (lines ${range[0]}:${range[1]})`
 
 	if (s.type === 'CodeSelection') {
-		const { val } = await readFile(opts.fileService, s.uri, DEFAULT_FILE_SIZE_LIMIT)
-		const lines = val?.split('\n')
-
-		const innerVal = lines?.slice(s.range[0] - 1, s.range[1]).join('\n')
-		const content = !lines ? ''
+		// use the text captured when the selection was added, so the code matches the line numbers the user saw (#586)
+		let innerVal: string | null = s.selectionText ?? null
+		if (innerVal === null) {
+			const { val } = await readFile(opts.fileService, s.uri, DEFAULT_FILE_SIZE_LIMIT)
+			innerVal = val === null ? null : val.split(/\r?\n/).slice(s.range[0] - 1, s.range[1]).join('\n')
+		}
+		const content = innerVal === null ? ''
 			: `${tripleTick[0]}${s.language}\n${innerVal}\n${tripleTick[1]}`
 		const str = `${s.uri.fsPath}${lineNumAddition(s.range)}:\n${content}`
 		return str

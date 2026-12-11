@@ -49,6 +49,8 @@ export class MCPChannel implements IServerChannel {
 
 	private readonly infoOfClientId: InfoOfClientId = {}
 	private readonly _refreshingServerNames: Set<string> = new Set()
+	// exposed (provider-safe) tool name -> original MCP tool name
+	private readonly _originalToolNameOfExposedName: Record<string, string> = {}
 
 	// mcp emitters
 	private readonly mcpEmitters = {
@@ -229,8 +231,15 @@ export class MCPChannel implements IServerChannel {
 		return { _client: client, mcpServerEntryJSON: server, mcpServer: info }
 	}
 
+	// LLM providers restrict tool names (Gemini: must start with a letter or underscore, [a-zA-Z0-9_.-], max 64 chars;
+	// OpenAI: [a-zA-Z0-9_-], max 64 chars). The prefix keeps names unique across servers and must start with a letter
+	// and contain no underscore (removeMCPToolNamePrefix splits on the first underscore). See #721.
 	private _addUniquePrefix(base: string) {
-		return `${Math.random().toString(36).slice(2, 8)}_${base}`;
+		const prefix = `t${Math.random().toString(36).slice(2, 7).replace(/[^a-z0-9]/g, '')}`
+		const safeBase = base.replace(/[^a-zA-Z0-9_-]/g, '_')
+		const exposedName = `${prefix}_${safeBase}`.slice(0, 64)
+		this._originalToolNameOfExposedName[exposedName] = base
+		return exposedName
 	}
 
 	private async _createClient(serverConfig: MCPConfigFileEntryJSON, serverName: string, isOn = true): Promise<ClientInfo> {
@@ -310,7 +319,7 @@ export class MCPChannel implements IServerChannel {
 
 		// Call the tool with the provided parameters
 		const response = await client.callTool({
-			name: removeMCPToolNamePrefix(toolName),
+			name: this._originalToolNameOfExposedName[toolName] ?? removeMCPToolNamePrefix(toolName),
 			arguments: params
 		})
 		const { content } = response as CallToolResult

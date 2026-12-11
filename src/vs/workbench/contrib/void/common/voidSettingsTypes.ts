@@ -438,6 +438,9 @@ export const isFeatureNameDisabled = (featureName: FeatureName, settingsState: V
 export type ChatMode = 'agent' | 'gather' | 'normal'
 
 
+// how long run_command waits with no terminal output before killing the command (#728)
+export const DEFAULT_TERMINAL_INACTIVITY_TIMEOUT_SECONDS = 30
+
 export type GlobalSettings = {
 	autoRefreshModels: boolean;
 	aiInstructions: string;
@@ -452,6 +455,7 @@ export type GlobalSettings = {
 	isOnboardingComplete: boolean;
 	disableSystemMessage: boolean;
 	autoAcceptLLMChanges: boolean;
+	terminalInactivityTimeoutSeconds: number;
 }
 
 export const defaultGlobalSettings: GlobalSettings = {
@@ -468,6 +472,7 @@ export const defaultGlobalSettings: GlobalSettings = {
 	isOnboardingComplete: false,
 	disableSystemMessage: false,
 	autoAcceptLLMChanges: false,
+	terminalInactivityTimeoutSeconds: DEFAULT_TERMINAL_INACTIVITY_TIMEOUT_SECONDS,
 }
 
 export type GlobalSettingName = keyof GlobalSettings

@@ -80,6 +80,10 @@ export type StagingSelectionItem = {
 	range: [number, number];
 	uri: URI;
 	language: string;
+	// the selected text as it was in the editor when it was added to chat (#586).
+	// The file on disk can differ (unsaved edits, or edits made after attaching), so prefer this over re-reading the file.
+	// Optional because older saved threads don't have it.
+	selectionText?: string;
 	state: { wasAddedAsCurrentFile: boolean; };
 } | {
 	type: 'Folder';

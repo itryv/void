@@ -125,6 +125,7 @@ registerAction2(class extends Action2 {
 				uri: model.uri,
 				language: model.getLanguageId(),
 				range: [selectionRange.startLineNumber, selectionRange.endLineNumber],
+				selectionText: model.getValueInRange({ startLineNumber: selectionRange.startLineNumber, startColumn: 1, endLineNumber: selectionRange.endLineNumber, endColumn: model.getLineMaxColumn(selectionRange.endLineNumber) }),
 				state: { wasAddedAsCurrentFile: false },
 			})
 		}
@@ -200,6 +201,7 @@ registerAction2(class extends Action2 {
 			uri: model.uri,
 			language: model.getLanguageId(),
 			range: [selectionRange.startLineNumber, selectionRange.endLineNumber],
+			selectionText: model.getValueInRange({ startLineNumber: selectionRange.startLineNumber, startColumn: 1, endLineNumber: selectionRange.endLineNumber, endColumn: model.getLineMaxColumn(selectionRange.endLineNumber) }),
 			state: { wasAddedAsCurrentFile: false },
 		})
 	}
