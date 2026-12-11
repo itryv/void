@@ -68,6 +68,9 @@ export class MCPChannel implements IServerChannel {
 	}
 
 	constructor(
+		// the user's login-shell environment. A Void started from the Dock/Finder has launchd's minimal PATH
+		// (/usr/bin:/bin:...), so `npx`, `uvx`, `docker` etc. can't be found without it (#701)
+		private readonly _resolveShellEnv?: () => Promise<typeof process.env>,
 	) { }
 
 	// browser uses this to listen for changes
@@ -166,44 +169,53 @@ export class MCPChannel implements IServerChannel {
 	private async _createClientUnsafe(server: MCPConfigFileEntryJSON, serverName: string, isOn: boolean): Promise<ClientInfo> {
 
 		const clientConfig = getClientConfig(serverName)
-		const client = new Client(clientConfig)
+		let client = new Client(clientConfig)
 		let transport: Transport;
 		let info: MCPServerNonError;
 
 		if (server.url) {
+			// mcp.json is parsed JSON, so `url` is really a string: the SSE transport reads `.href`/`.origin` from it (#849)
+			const url = new URL(String(server.url))
+			const headers = server.headers ?? {}
+			const listTools = async (c: Client) => (await c.listTools()).tools.map(({ name, ...rest }) => ({ name: this._addUniquePrefix(name), ...rest }))
 			// first try HTTP, fall back to SSE
 			try {
-				transport = new StreamableHTTPClientTransport(server.url);
+				transport = new StreamableHTTPClientTransport(url, { requestInit: { headers } });
 				await client.connect(transport);
 				console.log(`Connected via HTTP to ${serverName}`);
-				const { tools } = await client.listTools()
-				const toolsWithUniqueName = tools.map(({ name, ...rest }) => ({ name: this._addUniquePrefix(name), ...rest }))
 				info = {
 					status: isOn ? 'success' : 'offline',
-					tools: toolsWithUniqueName,
-					command: server.url.toString(),
+					tools: await listTools(client),
+					command: url.toString(),
 				}
 			} catch (httpErr) {
 				console.warn(`HTTP failed for ${serverName}, trying SSE…`, httpErr);
-				transport = new SSEClientTransport(server.url);
+				await client.close().catch(() => { })
+				client = new Client(clientConfig) // a Client that failed to connect can't be reused
+				transport = new SSEClientTransport(url, {
+					requestInit: { headers },
+					eventSourceInit: {
+						fetch: (input, init) => fetch(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), ...headers, Accept: 'text/event-stream' } }),
+					},
+				});
 				await client.connect(transport);
-				const { tools } = await client.listTools()
-				const toolsWithUniqueName = tools.map(({ name, ...rest }) => ({ name: this._addUniquePrefix(name), ...rest }))
 				console.log(`Connected via SSE to ${serverName}`);
 				info = {
 					status: isOn ? 'success' : 'offline',
-					tools: toolsWithUniqueName,
-					command: server.url.toString(),
+					tools: await listTools(client),
+					command: url.toString(),
 				}
 			}
 		} else if (server.command) {
-			// console.log('ENV DATA: ', server.env)
+			const shellEnv = await this._resolveShellEnv?.().catch(() => undefined) ?? {}
 			transport = new StdioClientTransport({
 				command: server.command,
 				args: server.args,
+				// the server's own "env" from mcp.json must win (it used to be overwritten by process.env)
 				env: {
+					...process.env,
+					...shellEnv,
 					...server.env,
-					...process.env
 				} as Record<string, string>,
 			});
 

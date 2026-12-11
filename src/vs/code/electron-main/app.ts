@@ -1251,7 +1251,7 @@ export class CodeApplication extends Disposable {
 		mainProcessElectronServer.registerChannel('void-channel-scm', voidSCMChannel);
 
 		// Void added this
-		const mcpChannel = new MCPChannel();
+		const mcpChannel = new MCPChannel(() => this.resolveShellEnvironment(this.environmentMainService.args, process.env, false));
 		mainProcessElectronServer.registerChannel('void-channel-mcp', mcpChannel);
 
 		// Extension Host Debug Broadcasting
