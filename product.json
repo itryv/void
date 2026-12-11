@@ -14,6 +14,7 @@
 	"serverLicensePrompt": "",
 	"serverApplicationName": "void-server",
 	"serverDataFolderName": ".void-server",
+	"serverDownloadUrlTemplate": "https://github.com/voideditor/binaries/releases/download/${version}/void-reh-${os}-${arch}-${version}.tar.gz",
 	"tunnelApplicationName": "void-tunnel",
 	"win32DirName": "Void",
 	"win32NameVersion": "Void",
