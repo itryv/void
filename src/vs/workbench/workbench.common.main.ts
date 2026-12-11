@@ -329,7 +329,9 @@ import './contrib/surveys/browser/languageSurveys.contribution.js';
 
 // Welcome
 // Void commented this out
-// import './contrib/welcomeGettingStarted/browser/gettingStarted.contribution.js';
+// Void: re-enabled so extension walkthroughs and the walkthrough commands extensions call work (#780); the Welcome page
+// itself stays hidden at startup because Void changes workbench.startupEditor's default to 'none'
+import './contrib/welcomeGettingStarted/browser/gettingStarted.contribution.js';
 import './contrib/welcomeWalkthrough/browser/walkThrough.contribution.js';
 import './contrib/welcomeViews/common/viewsWelcome.contribution.js';
 import './contrib/welcomeViews/common/newFile.contribution.js';
