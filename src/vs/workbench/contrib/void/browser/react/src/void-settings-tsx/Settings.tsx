@@ -1185,7 +1185,8 @@ export const Settings = () => {
 				</aside>
 
 				{/* ───────────── MAIN PANE ───────────── */}
-				<main className="flex-1 p-6 select-none">
+				{/* min-w-0 lets this flex child shrink to the pane width, so model rows (and their toggle/delete buttons) stay in view (#603) */}
+				<main className="flex-1 min-w-0 p-6 select-none">
 
 
 

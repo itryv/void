@@ -329,15 +329,16 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 				})
 				// inactivity-based timeout
 				: new Promise<void>(res => {
+					const inactivityTimeoutSeconds = this.voidSettingsService.state.globalSettings.terminalInactivityTimeoutSeconds
 					let globalTimeoutId: ReturnType<typeof setTimeout>;
 					const resetTimer = () => {
 						clearTimeout(globalTimeoutId);
 						globalTimeoutId = setTimeout(() => {
 							if (resolveReason) return
 
-							resolveReason = { type: 'timeout' };
+							resolveReason = { type: 'timeout', timeoutSeconds: inactivityTimeoutSeconds };
 							res();
-						}, this.voidSettingsService.state.globalSettings.terminalInactivityTimeoutSeconds * 1000);
+						}, inactivityTimeoutSeconds * 1000);
 					};
 
 					const dTimeout = terminal.onData(() => { resetTimer(); });

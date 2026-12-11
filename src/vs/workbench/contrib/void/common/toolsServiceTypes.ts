@@ -5,7 +5,8 @@ import { RawToolParamsObj } from './sendLLMMessageTypes.js';
 
 
 
-export type TerminalResolveReason = { type: 'timeout' } | { type: 'done', exitCode: number }
+// timeoutSeconds: the inactivity timeout in effect when the command was stopped (the setting can change later)
+export type TerminalResolveReason = { type: 'timeout', timeoutSeconds?: number } | { type: 'done', exitCode: number }
 
 export type LintErrorItem = { code: string, message: string, startLineNumber: number, endLineNumber: number }
 
