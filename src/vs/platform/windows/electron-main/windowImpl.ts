@@ -472,6 +472,16 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	}
 }
 
+// '#RRGGBB' or '#AARRGGBB' (as returned by BrowserWindow.getBackgroundColor) -> is it a light color?
+function isLightBackground(hex: string): boolean {
+	const rgb = hex.replace('#', '').slice(-6);
+	if (!/^[0-9a-f]{6}$/i.test(rgb)) {
+		return false;
+	}
+	const [r, g, b] = [0, 2, 4].map(i => parseInt(rgb.slice(i, i + 2), 16));
+	return (0.299 * r + 0.587 * g + 0.114 * b) > 160;
+}
+
 export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 	//#region Events
@@ -644,6 +654,81 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 		// Events
 		this._onDidSignalReady.fire();
+
+		// Void: with light themes the window can go blank white a few seconds after (re)load and stay that way until it is
+		// resized (#594, #625). The page keeps rendering, but the window's compositor surface stops being presented;
+		// capturePage() then returns an all-black image. Opacity, background-color and repaint requests don't recover it,
+		// a real resize does. So for a while after load, watch for that state and nudge the window size when it happens.
+		if (isMacintosh || isWindows) {
+			this.startRepaintWatchdog();
+		}
+	}
+
+	private repaintWatchdog: ReturnType<typeof setInterval> | undefined = undefined;
+
+	private startRepaintWatchdog(): void {
+		this.stopRepaintWatchdog();
+		const startedAt = Date.now();
+		let checking = false;
+		this.repaintWatchdog = setInterval(async () => {
+			const win = this._win;
+			if (!win || win.isDestroyed() || Date.now() - startedAt > 30_000) {
+				this.stopRepaintWatchdog();
+				return;
+			}
+			if (checking || !win.isVisible() || win.isMinimized() || this.isFullScreen || !isLightBackground(win.getBackgroundColor())) {
+				return;
+			}
+			checking = true;
+			try {
+				const [width, height] = win.getContentSize();
+				if (width < 10 || height < 10) {
+					return;
+				}
+				const strip = (await win.webContents.capturePage({ x: 0, y: Math.floor(height / 2), width, height: 2 })).toBitmap();
+				let allBlack = strip.length > 0;
+				for (let i = 0; i < strip.length && allBlack; i += 4) {
+					if (strip[i] || strip[i + 1] || strip[i + 2]) {
+						allBlack = false;
+					}
+				}
+				if (allBlack) {
+					this.logService.info(`window#repaintWatchdog: window ${this._id} stopped presenting frames, forcing a repaint`);
+					this.nudgeWindowRepaint();
+				}
+			} catch (error) {
+				this.logService.trace('window#repaintWatchdog: check failed', error);
+			} finally {
+				checking = false;
+			}
+		}, 1000);
+	}
+
+	private stopRepaintWatchdog(): void {
+		if (this.repaintWatchdog) {
+			clearInterval(this.repaintWatchdog);
+			this.repaintWatchdog = undefined;
+		}
+	}
+
+	private nudgeWindowRepaint(): void {
+		const win = this._win;
+		if (!win || win.isDestroyed()) {
+			return;
+		}
+		if (isWindows && win.isMaximized()) {
+			// on Windows, setBounds would un-maximize the window
+			win.unmaximize();
+			win.maximize();
+			return;
+		}
+		const bounds = win.getBounds();
+		win.setBounds({ ...bounds, width: bounds.width + 1 });
+		setTimeout(() => {
+			if (!win.isDestroyed()) {
+				win.setBounds(bounds);
+			}
+		}, 50);
 	}
 
 	ready(): Promise<ICodeWindow> {
@@ -1540,6 +1625,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 	}
 
 	override dispose(): void {
+		this.stopRepaintWatchdog();
 		super.dispose();
 
 		// Deregister the loggers for this window
